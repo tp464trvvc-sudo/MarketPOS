@@ -3,9 +3,8 @@ const SUPABASE_URL = 'https://egbuujayjmjmgrdhdmxy.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImVnYnV1amF5am1qbWdyeHFpa2JtIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzcyNTE5MTMsImV4cCI6MjA5MjgyNzkxM30.OEG4eSgsRAUSDcij9uhHhuLF27bXiIzDrT7lmcZ9ieU';
 
 let supabase = null;
-let useLocalFallback = false;
+let supabaseOnline = false;
 
-// Varsayılan veriler
 const DEFAULT_PRODUCTS = [
   { id: 1, name: "Bira", category: "alkol", variants: [{ id: "v1", size: "33cl", price: 35, stock: 20 }, { id: "v2", size: "50cl", price: 50, stock: 15 }] },
   { id: 2, name: "Viski", category: "alkol", variants: [{ id: "v3", size: "35cl", price: 400, stock: 10 }, { id: "v4", size: "70cl", price: 750, stock: 5 }] },
@@ -31,158 +30,76 @@ let currentCountOrder = null, selectedCountOrderId = null;
 
 // ========== SUPABASE BAĞLANTISI ==========
 async function initSupabase() {
-  return new Promise((resolve) => {
-    // Eğer zaten yüklendiyse
-    if (window.supabase) {
-      try {
-        supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
-        testSupabaseConnection().then(resolve);
-      } catch(e) {
-        console.error('Supabase oluşturma hatası:', e);
-        useLocalFallback = true;
-        resolve(false);
-      }
-      return;
-    }
-
-    // Supabase script'ini yükle
+  console.log('🔄 Supabase başlatılıyor...');
+  
+  try {
     const script = document.createElement('script');
     script.src = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2';
     
-    script.onload = function() {
-      try {
-        supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
-        testSupabaseConnection().then(resolve);
-      } catch(e) {
-        console.error('Supabase oluşturma hatası:', e);
-        useLocalFallback = true;
-        resolve(false);
-      }
-    };
+    await new Promise((resolve, reject) => {
+      script.onload = resolve;
+      script.onerror = () => reject(new Error('Script yüklenemedi'));
+      document.head.appendChild(script);
+      setTimeout(() => reject(new Error('Zaman aşımı')), 10000);
+    });
     
-    script.onerror = function() {
-      console.warn('⚠️ Supabase script yüklenemedi, localStorage modu aktif');
-      useLocalFallback = true;
-      resolve(false);
-    };
+    supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
     
-    document.head.appendChild(script);
-
-    // 5 saniye timeout
-    setTimeout(() => {
-      if (supabase === null) {
-        console.warn('⏰ Supabase zaman aşımı, localStorage modu aktif');
-        useLocalFallback = true;
-        resolve(false);
-      }
-    }, 5000);
-  });
-}
-
-async function testSupabaseConnection() {
-  if (!supabase) {
-    useLocalFallback = true;
-    return false;
-  }
-  
-  try {
-    const { error } = await supabase.from('categories').select('count', { count: 'exact' }).limit(1);
+    const { data, error } = await supabase.from('categories').select('*').limit(1);
+    
     if (error) {
       console.warn('⚠️ Supabase bağlantı hatası:', error.message);
-      useLocalFallback = true;
-      return false;
+      supabaseOnline = false;
+    } else {
+      console.log('✅ Supabase ONLINE! Kategoriler:', data);
+      supabaseOnline = true;
     }
-    console.log('✅ Supabase bağlantısı başarılı');
-    useLocalFallback = false;
-    subscribeToRealtimeUpdates();
-    return true;
   } catch(e) {
-    console.warn('⚠️ Supabase bağlantı hatası:', e);
-    useLocalFallback = true;
-    return false;
+    console.warn('⚠️ Supabase kullanılamıyor:', e.message);
+    supabaseOnline = false;
   }
-}
-
-function subscribeToRealtimeUpdates() {
-  if (!supabase || useLocalFallback) return;
   
-  try {
-    supabase.channel('all-changes')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'products' }, async () => {
-        await loadProducts();
-        if (document.getElementById('pos-screen').style.display !== 'none') renderAll();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'cash_register' }, async () => {
-        await loadKasa();
-        if (document.getElementById('pos-screen').style.display !== 'none') renderAll();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'categories' }, async () => {
-        await loadCategories();
-        updateCategoryMenu();
-      })
-      .subscribe();
-  } catch(e) {
-    console.warn('Realtime dinleme başlatılamadı:', e);
-  }
+  console.log(supabaseOnline ? '🌐 Çevrimiçi mod' : '📱 Çevrimdışı mod (localStorage)');
 }
 
-// ========== VERİ YÜKLEME/KAYDETME (HİBRİT) ==========
+// ========== VERİ YÜKLEME/KAYDETME ==========
 async function loadProducts() {
-  if (!useLocalFallback && supabase) {
+  if (supabaseOnline && supabase) {
     try {
       const { data, error } = await supabase.from('products').select('*');
-      if (!error && data) {
-        products = data;
-        localStorage.setItem("market_products", JSON.stringify(data)); // Yedekle
-        return;
-      }
-    } catch(e) {
-      console.warn('Supabase yükleme hatası, localStorage kullanılıyor');
-    }
+      if (!error && data) { products = data; localStorage.setItem("market_products", JSON.stringify(data)); return; }
+    } catch(e) { console.warn('Supabase ürün yükleme hatası'); }
   }
-  
-  // LocalStorage'dan yükle
   const localData = localStorage.getItem("market_products");
   products = localData ? JSON.parse(localData) : JSON.parse(JSON.stringify(DEFAULT_PRODUCTS));
 }
 
 async function saveProducts() {
-  // Her zaman localStorage'a kaydet
   localStorage.setItem("market_products", JSON.stringify(products));
-  
-  // Supabase'e de kaydetmeyi dene
-  if (!useLocalFallback && supabase) {
+  if (supabaseOnline && supabase) {
     try {
       await supabase.from('products').delete().neq('id', 0);
       for (const p of products) {
         await supabase.from('products').insert({ id: p.id, name: p.name, category: p.category, variants: p.variants });
       }
-    } catch(e) {
-      console.warn('Supabase kaydetme hatası, sadece local kaydedildi');
-    }
+    } catch(e) { console.warn('Supabase ürün kaydetme hatası'); }
   }
 }
 
 async function loadCategories() {
-  if (!useLocalFallback && supabase) {
+  if (supabaseOnline && supabase) {
     try {
       const { data, error } = await supabase.from('categories').select('*');
-      if (!error && data) {
-        categories = data;
-        localStorage.setItem("market_categories", JSON.stringify(data));
-        return;
-      }
+      if (!error && data) { categories = data; localStorage.setItem("market_categories", JSON.stringify(data)); return; }
     } catch(e) {}
   }
-  
   const localData = localStorage.getItem("market_categories");
   categories = localData ? JSON.parse(localData) : JSON.parse(JSON.stringify(DEFAULT_CATEGORIES));
 }
 
 async function saveCategories() {
   localStorage.setItem("market_categories", JSON.stringify(categories));
-  
-  if (!useLocalFallback && supabase) {
+  if (supabaseOnline && supabase) {
     try {
       await supabase.from('categories').delete().neq('id', 0);
       for (const c of categories) {
@@ -193,41 +110,32 @@ async function saveCategories() {
 }
 
 async function loadKasa() {
-  if (!useLocalFallback && supabase) {
+  if (supabaseOnline && supabase) {
     try {
       const { data, error } = await supabase.from('cash_register').select('*').eq('id', 1).single();
       if (!error && data) {
-        kasa = data.balance || 0;
-        toplamCiro = data.total_income || 0;
-        toplamGider = data.total_expense || 0;
-        gunlukCiro = data.daily_income || 0;
-        gunlukGider = data.daily_expense || 0;
+        kasa = data.balance || 0; toplamCiro = data.total_income || 0; toplamGider = data.total_expense || 0;
+        gunlukCiro = data.daily_income || 0; gunlukGider = data.daily_expense || 0;
         localStorage.setItem("market_kasa", JSON.stringify({ kasa, toplamCiro, toplamGider, gunlukCiro, gunlukGider }));
         return;
       }
     } catch(e) {}
   }
-  
   const localData = localStorage.getItem("market_kasa");
   if (localData) {
     const d = JSON.parse(localData);
-    kasa = d.kasa || 0;
-    toplamCiro = d.toplamCiro || 0;
-    toplamGider = d.toplamGider || 0;
-    gunlukCiro = d.gunlukCiro || 0;
-    gunlukGider = d.gunlukGider || 0;
+    kasa = d.kasa || 0; toplamCiro = d.toplamCiro || 0; toplamGider = d.toplamGider || 0;
+    gunlukCiro = d.gunlukCiro || 0; gunlukGider = d.gunlukGider || 0;
   }
 }
 
 async function saveKasa() {
-  const kasaData = { kasa, toplamCiro, toplamGider, gunlukCiro, gunlukGider };
-  localStorage.setItem("market_kasa", JSON.stringify(kasaData));
-  
-  if (!useLocalFallback && supabase) {
+  localStorage.setItem("market_kasa", JSON.stringify({ kasa, toplamCiro, toplamGider, gunlukCiro, gunlukGider }));
+  if (supabaseOnline && supabase) {
     try {
       await supabase.from('cash_register').upsert({
         id: 1, balance: kasa, total_income: toplamCiro, total_expense: toplamGider,
-        daily_income: gunlukCiro, daily_expense: gunlukGider, last_updated: new Date()
+        daily_income: gunlukCiro, daily_expense: gunlukGider
       });
     } catch(e) {}
   }
@@ -239,8 +147,7 @@ async function loadLogs() {
 }
 
 async function saveLog(message, type = 'info') {
-  const time = new Date().toLocaleString();
-  logs.unshift(`[${time}] ${message}`);
+  logs.unshift(`[${new Date().toLocaleString()}] ${message}`);
   if (logs.length > 500) logs.pop();
   localStorage.setItem("market_logs", JSON.stringify(logs));
 }
@@ -261,9 +168,7 @@ function loadUsers() {
   return users;
 }
 
-function saveUsers(users) {
-  localStorage.setItem("market_users", JSON.stringify(users));
-}
+function saveUsers(users) { localStorage.setItem("market_users", JSON.stringify(users)); }
 
 async function saveNotification(username, message, type = 'info') {
   let notifications = localStorage.getItem(`notifications_${username}`);
@@ -275,6 +180,13 @@ async function saveNotification(username, message, type = 'info') {
 async function loadNotifications(username) {
   const data = localStorage.getItem(`notifications_${username}`);
   return data ? JSON.parse(data) : [];
+}
+
+async function loadAllData() {
+  await loadProducts();
+  await loadCategories();
+  await loadKasa();
+  await loadLogs();
 }
 
 // ========== YARDIMCI ==========
@@ -296,8 +208,8 @@ async function login() {
   const username = document.getElementById("login-username").value.trim();
   const password = document.getElementById("login-password").value;
   
-  if (supabase === null && !useLocalFallback) {
-    document.getElementById("login-error").textContent = "Sunucuya bağlanılıyor... Lütfen bekleyin.";
+  if (supabase === null) {
+    document.getElementById("login-error").textContent = "Sunucuya bağlanılıyor...";
     await initSupabase();
     document.getElementById("login-error").textContent = "";
   }
@@ -305,10 +217,7 @@ async function login() {
   const users = loadUsers();
   const user = users.find(u => u.username === username && u.password === password);
   
-  if (!user) {
-    document.getElementById("login-error").textContent = "Hatalı kullanıcı adı veya şifre!";
-    return;
-  }
+  if (!user) { document.getElementById("login-error").textContent = "Hatalı kullanıcı adı veya şifre!"; return; }
   
   currentUser = user;
   await loadAllData();
@@ -329,14 +238,7 @@ async function login() {
   showNotificationPanel();
   updateCountOrdersList();
   
-  showToast(`Hoş geldin ${currentUser.username}! ${useLocalFallback ? '(Çevrimdışı mod)' : '(Çevrimiçi)'}`, "success");
-}
-
-async function loadAllData() {
-  await loadProducts();
-  await loadCategories();
-  await loadKasa();
-  await loadLogs();
+  showToast(`Hoş geldin ${currentUser.username}! ${supabaseOnline ? '🌐 Çevrimiçi' : '📱 Çevrimdışı'}`, "success");
 }
 
 function logout() {
@@ -358,11 +260,10 @@ async function showNotificationPanel() {
   const container = document.getElementById("notification-container");
   if (!container) return;
 
-  const bellIcon = unreadCount > 0 ? '🔔' : '🔕';
   container.innerHTML = `
-    <div class="notification-bell" id="notificationBell">${bellIcon} ${unreadCount > 0 ? `<span class="notification-badge">${unreadCount}</span>` : ''}</div>
+    <div class="notification-bell" id="notificationBell">${unreadCount > 0 ? '🔔' : '🔕'} ${unreadCount > 0 ? `<span class="notification-badge">${unreadCount}</span>` : ''}</div>
     <div id="notificationList" class="notification-list" style="display:none;">
-      <div class="notification-header"><strong>Bildirimler</strong><button id="markAllReadBtn" style="font-size:0.7rem; padding:4px 8px;">Tümünü Okundu</button></div>
+      <div class="notification-header"><strong>Bildirimler</strong><button id="markAllReadBtn" style="font-size:0.7rem; padding:4px 8px;">Okundu</button></div>
       ${notifications.length === 0 ? '<div style="padding:12px;">Bildirim yok</div>' : notifications.map(n => `
         <div class="notification-item ${n.read ? 'read' : 'unread'}" data-id="${n.id}">
           <div class="notification-message">${n.message}</div>
@@ -386,15 +287,12 @@ async function showNotificationPanel() {
     };
   });
   
-  const markBtn = document.getElementById("markAllReadBtn");
-  if (markBtn) {
-    markBtn.onclick = async () => {
-      let notifs = await loadNotifications(currentUser.username);
-      notifs = notifs.map(n => ({...n, read: true}));
-      localStorage.setItem(`notifications_${currentUser.username}`, JSON.stringify(notifs));
-      showNotificationPanel();
-    };
-  }
+  document.getElementById("markAllReadBtn").onclick = async () => {
+    let notifs = await loadNotifications(currentUser.username);
+    notifs = notifs.map(n => ({...n, read: true}));
+    localStorage.setItem(`notifications_${currentUser.username}`, JSON.stringify(notifs));
+    showNotificationPanel();
+  };
 }
 
 // ========== SAYIM EMIRLERI ==========
@@ -429,7 +327,7 @@ async function submitCountOrder() {
   const idx = orders.findIndex(o => o.id === currentCountOrder.id);
   if (idx !== -1) orders[idx] = currentCountOrder;
   await saveCountOrders(orders);
-  await saveLog(`Sayım emri #${currentCountOrder.id} tamamlandı.`, 'count');
+  await saveLog(`Sayım emri #${currentCountOrder.id} tamamlandı.`);
   await saveNotification(currentUser.username, `Sayım emri #${currentCountOrder.id} tamamlandı!`, 'success');
   document.getElementById("count-screen").style.display = "none";
   document.getElementById("pos-screen").style.display = "block";
@@ -453,7 +351,6 @@ async function createCountOrder() {
   let orders = await loadCountOrders();
   orders.push(newOrder);
   await saveCountOrders(orders);
-  await saveLog(`Yeni sayım emri: ${target}`, 'admin');
   await saveNotification(target, `📋 Yeni sayım emri #${newOrder.id}`, 'warning');
   updateCountOrdersList();
   alert("Sayım emri oluşturuldu!");
@@ -794,9 +691,7 @@ async function processPayment() {
   if (!note) { alert("Açıklama girin!"); return; }
   if (isNaN(paid) || paid < total) { alert("Geçersiz tutar!"); return; }
   const change = paid - total;
-  kasa += total;
-  toplamCiro += total;
-  gunlukCiro += total;
+  kasa += total; toplamCiro += total; gunlukCiro += total;
   cart = [];
   await saveKasa();
   await saveProducts();
@@ -816,9 +711,7 @@ async function processExpense() {
   const note = document.getElementById("expense-note").value.trim();
   if (!note) { alert("Açıklama girin!"); return; }
   if (isNaN(amount) || amount <= 0) { alert("Geçerli tutar!"); return; }
-  kasa -= amount;
-  toplamGider += amount;
-  gunlukGider += amount;
+  kasa -= amount; toplamGider += amount; gunlukGider += amount;
   await saveKasa();
   closeModal("expense-modal");
   renderAll();
@@ -831,8 +724,7 @@ function showDailyReport() {
 
 async function resetKasa() {
   if (currentUser?.role !== "admin") return;
-  const pass = prompt("Şifre:");
-  if (pass !== "1234") { alert("Hatalı!"); return; }
+  if (prompt("Şifre:") !== "1234") { alert("Hatalı!"); return; }
   kasa = 0; toplamCiro = 0; toplamGider = 0; gunlukCiro = 0; gunlukGider = 0;
   await saveKasa();
   renderAll();
@@ -870,11 +762,10 @@ function updateUserList() {
   const users = loadUsers();
   const container = document.getElementById("user-list-container");
   if (!container) return;
-  const targetSelect = document.getElementById("count-target-user");
-  if (targetSelect) targetSelect.innerHTML = '<option value="">Kasiyer Seçin</option>' + users.filter(u => u.role === "user").map(u => `<option value="${u.username}">👤 ${u.username}</option>`).join('');
+  document.getElementById("count-target-user").innerHTML = '<option value="">Kasiyer Seçin</option>' + users.filter(u => u.role === "user").map(u => `<option value="${u.username}">👤 ${u.username}</option>`).join('');
   container.innerHTML = users.map(user => `
     <div class="user-card"><div><strong>${user.username}</strong> <span class="user-role-${user.role}">${user.role === "admin" ? "👑 Admin" : "👤 Kasiyer"}</span></div>
-    <div><button class="btn-warning" data-change="${user.username}">🔑 Şifre</button>${user.username !== currentUser.username ? `<button class="btn-danger" data-del="${user.username}">🗑️</button>` : ''}</div></div>
+    <div><button class="btn-warning" data-change="${user.username}">🔑</button>${user.username !== currentUser.username ? `<button class="btn-danger" data-del="${user.username}">🗑️</button>` : ''}</div></div>
   `).join('');
   document.querySelectorAll("[data-change]").forEach(btn => { btn.onclick = () => changeUserPassword(btn.dataset.change); });
   document.querySelectorAll("[data-del]").forEach(btn => { btn.onclick = () => deleteUser(btn.dataset.del); });
@@ -900,7 +791,7 @@ function changeUserPassword(username) {
   const user = users.find(u => u.username === username);
   if (user) user.password = newPass;
   saveUsers(users);
-  alert("Şifre güncellendi!");
+  alert("Güncellendi!");
 }
 
 function deleteUser(username) {
@@ -912,8 +803,7 @@ function deleteUser(username) {
 
 async function secureAddStock() {
   if (currentUser?.role !== "admin") return;
-  const pass = prompt("Şifre:");
-  if (pass !== "1234") return;
+  if (prompt("Şifre:") !== "1234") return;
   const val = document.getElementById("stock-product").value;
   const amount = parseInt(document.getElementById("stock-amount").value);
   if (!val || !amount) { alert("Seçin!"); return; }
@@ -933,8 +823,7 @@ function showLogs() {
 
 async function resetToDefault() {
   if (currentUser?.role !== "admin") return;
-  const pass = prompt("Şifre:");
-  if (pass !== "1234") { alert("Hatalı!"); return; }
+  if (prompt("Şifre:") !== "1234") { alert("Hatalı!"); return; }
   products = JSON.parse(JSON.stringify(DEFAULT_PRODUCTS));
   categories = JSON.parse(JSON.stringify(DEFAULT_CATEGORIES));
   kasa = 0; toplamCiro = 0; toplamGider = 0; gunlukCiro = 0; gunlukGider = 0; cart = [];
@@ -963,7 +852,6 @@ function renderAll() {
 
 // ========== EVENT LISTENERLAR ==========
 document.addEventListener("DOMContentLoaded", async () => {
-  // Supabase'i başlat
   await initSupabase();
   
   document.getElementById("loginBtn").onclick = login;
